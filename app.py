@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import os
@@ -5,7 +6,7 @@ import pickle
 import re
 import sys
 import tempfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import date, timedelta, timezone
 from email.utils import format_datetime
 from io import BytesIO
@@ -40,6 +41,7 @@ except ImportError:  # pragma: no cover - optional dependency for local dev conv
 
 import nufi_audio as na
 import nufi_model as nm
+import nufi_training_sync as training_sync
 from scripts import generate_training_lexical_reports as tlr
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -166,6 +168,7 @@ def _startup_log(msg: str) -> None:
 def _load_api_model(tokens):
     snapshot = nm.training_snapshot_path(BASE_DIR)
     if snapshot.is_file():
+        tokens = sorted(tokens)
         digest = hashlib.sha256(b"nufi-next-word-order-5-v1\n")
         for sentence in tokens:
             digest.update((" ".join(sentence) + "\n").encode("utf-8"))
@@ -380,10 +383,40 @@ def load_runtime_state():
     _startup_log("Ready.")
 
 
+def _sync_approved_training(snapshot, token_file):
+    global MODEL, TOKENS
+    entries = training_sync.fetch_entries(token_file)
+    added, tokens, model = training_sync.synchronize(snapshot, entries, TOKENS, _load_api_model)
+    if model is not None:
+        TOKENS = tokens
+        MODEL = model
+    _startup_log(f"Training sync checked {len(entries)} approved entries and added {added} sentences.")
+
+
+async def _training_sync_loop(snapshot, token_file):
+    while True:
+        try:
+            await asyncio.to_thread(_sync_approved_training, snapshot, token_file)
+        except (OSError, ValueError, KeyError, TypeError, EOFError, pickle.UnpicklingError) as exc:
+            _startup_log(f"Training sync will retry ({type(exc).__name__}).")
+        await asyncio.sleep(training_sync.INTERVAL_SECONDS)
+
+
 @asynccontextmanager
 async def lifespan(_app):
     load_runtime_state()
-    yield
+    snapshot = nm.training_snapshot_path(BASE_DIR)
+    token_file = training_sync.token_path()
+    sync_task = None
+    if snapshot.is_file() and token_file.is_file():
+        sync_task = asyncio.create_task(_training_sync_loop(snapshot, token_file))
+    try:
+        yield
+    finally:
+        if sync_task is not None:
+            sync_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await sync_task
 
 
 app = FastAPI(title="Nufī N-gram API", lifespan=lifespan)

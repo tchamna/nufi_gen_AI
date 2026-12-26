@@ -231,7 +231,9 @@ def clean_text(text, punct=None, apply_ton_bas=True):
     for mark in punct:
         text = text.replace(mark, "")
     text = text.strip()
-    return " ".join(text.split())
+    text = " ".join(text.split())
+    return re.sub(r"(?<![\w'])tɑ' nǎm ghʉ̌ mbhʉ́ mʉ̄ntohō(?![\w\u0300-\u036f'])",
+                  "tɑ' nǎm ghʉ̌ mbhʉ̄ mʉ̄ntohō", text)
 
 
 def _make_source_record(text, source_path, source_type, reference):

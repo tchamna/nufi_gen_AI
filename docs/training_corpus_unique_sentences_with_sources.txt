@@ -79521,7 +79521,7 @@ Sources:
 - [14] G:\My Drive\Data_Science\DataSets\Nufi\Nufi_Documents\Nufi_Only\Corpus Nufi.txt | txt | line 10511
 
 Sentence 12215
-tɑ' nǎm ghʉ̌ mbhʉ́ mʉ̄ntohō
+tɑ' nǎm ghʉ̌ mbhʉ̄ mʉ̄ntohō
 Sources:
 - [2] C:\Users\tcham\Wokspace\nufi_gen_AI\main_file.txt | txt | line 697
 - [18] G:\My Drive\Data_Science\DataSets\Nufi\Nufi_Documents\Nufi_Only\NewDataSet\vrac.docx | docx | paragraph 116
