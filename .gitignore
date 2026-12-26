@@ -60,3 +60,8 @@ deploy_static.zip
 windows_desktop/build/
 windows_desktop/dist/
 windows_desktop/share/
+
+# Local and deployed Nufi training data
+/data/Nufi/nufi-training-corpus.jsonl
+/data/Nufi/.nufi-next-word-*.pickle
+/data/Nufi/nufi-training-import-report.md

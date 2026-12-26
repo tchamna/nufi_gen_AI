@@ -1,7 +1,10 @@
+import hashlib
 import json
 import os
+import pickle
 import re
 import sys
+import tempfile
 from contextlib import asynccontextmanager
 from datetime import date, timedelta, timezone
 from email.utils import format_datetime
@@ -161,6 +164,28 @@ def _startup_log(msg: str) -> None:
 
 
 def _load_api_model(tokens):
+    snapshot = nm.training_snapshot_path(BASE_DIR)
+    if snapshot.is_file():
+        digest = hashlib.sha256(b"nufi-next-word-order-5-v1\n")
+        for sentence in tokens:
+            digest.update((" ".join(sentence) + "\n").encode("utf-8"))
+        model_key = digest.hexdigest()
+        cache = snapshot.with_name(f".nufi-next-word-{model_key}.pickle")
+        try:
+            model = nm.load_model(cache)
+        except (OSError, ValueError, EOFError, pickle.UnpicklingError):
+            _startup_log(f"Retraining next-word model on {len(tokens)} sentences.")
+            model = nm.build_combined_model(tokens, max_n=5)
+            # Publish a complete model even if multiple app workers start together.
+            with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as output:
+                temp_path = Path(output.name)
+            try:
+                nm.save_model(model, temp_path)
+                temp_path.replace(cache)
+            finally:
+                temp_path.unlink(missing_ok=True)
+        _startup_log(f"Next-word model ready for {len(tokens)} sentences ({model_key[:12]}).")
+        return model
     if _model_needs_rebuild(MODEL_PATH):
         _startup_log("Rebuilding n-gram model (this can take several minutes)...")
         model = nm.build_combined_model(tokens, max_n=5)
@@ -320,7 +345,8 @@ def _is_not_found_s3_error(exc: Exception) -> bool:
 
 
 def load_runtime_state():
-    global CLEANED, CLEANED_SET, TOKENS, MODEL, SENTENCE_SOURCES, LEXICAL_STATS, NUFI_CALENDAR, CHARACTER_VOCABULARY
+    global CLEANED, CLEANED_SET, TOKENS, MODEL, TEXT_GENERATION_MODEL
+    global SENTENCE_SOURCES, LEXICAL_STATS, NUFI_CALENDAR, CHARACTER_VOCABULARY
     NUFI_CALENDAR = {}
     if NUFI_CALENDAR_PATH.exists():
         _startup_log("Loading Nufi calendar...")
@@ -330,10 +356,15 @@ def load_runtime_state():
     bundle = nm.load_corpus_bundle(BASE_DIR)
     CLEANED = bundle["cleaned"]
     TOKENS = bundle["tokens"]
-    SENTENCE_SOURCES = bundle["sentence_sources"]
+    # Keep public corpus examples on the original sources.
+    original_sources = bundle.get("original_sources")
+    SENTENCE_SOURCES = bundle["sentence_sources"] if original_sources is None else original_sources
     CLEANED_SET = set(CLEANED)
     _startup_log(f"Corpus: {len(CLEANED)} sentences, {sum(len(t) for t in TOKENS)} tokens.")
     MODEL = _load_api_model(TOKENS)
+    TEXT_GENERATION_MODEL = MODEL
+    if original_sources is not None:
+        TEXT_GENERATION_MODEL = nm.load_model(MODEL_PATH)
     character_sentences = CLEANED_SET.copy()
     for source in (
         BASE_DIR / "docs" / "training_corpus_unique_sentences_only.txt",
@@ -384,10 +415,10 @@ def api_generate(req: GenerateRequest):
         raise HTTPException(status_code=400, detail="text is required")
 
     normalized_text, candidates = nm.generate_candidates(
-        MODEL,
+        TEXT_GENERATION_MODEL,
         req.text,
         n=req.n,
-        known_sentences=CLEANED_SET,
+        known_sentences=SENTENCE_SOURCES,
         max_tokens=req.max_tokens,
         temperature=req.temperature,
         num_candidates=req.num_candidates,

@@ -280,3 +280,30 @@ def test_character_predictions_use_context_and_keep_tones_on_the_letter():
     apostrophe = nm.suggest_next_characters(vocabulary, model, "", "mɑnga\u0304")
     assert apostrophe == [{"character": "'", "score": 1.0}]
     assert nm.suggest_next_characters(vocabulary, model, "", "xyz") == []
+
+
+def test_training_snapshot_deduplicates_existing_lines_and_preserves_provenance(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(nm, "EXTERNAL_NUFI_ONLY_DIR", str(tmp_path / "unused"))
+    monkeypatch.setattr(nm, "EXTERNAL_NUFI_FRANCAIS_DIR", str(tmp_path / "unused"))
+    monkeypatch.delenv("NUFI_TRAINING_SNAPSHOT", raising=False)
+
+    (tmp_path / "main_file.txt").write_text("nufi sī\n", encoding="utf-8")
+    folder = tmp_path / "data" / "Nufi"
+    folder.mkdir(parents=True)
+    snapshot = folder / "nufi-training-corpus.jsonl"
+    ref = {"path": "MCP", "type": "mcp", "reference": "phrase-9"}
+    entries = [
+        {"sentence": "Nufi si\u0304", "sources": [ref, ref]},
+        {"sentence": "Nufi yī", "sources": [ref]},
+    ]
+    snapshot.write_text("\n".join(json.dumps(row) for row in entries) + "\n", encoding="utf-8")
+
+    bundle = nm.load_corpus_bundle(tmp_path)
+    assert bundle["cleaned"] == ["nufi sī", "nufi yī"]
+    assert len(bundle["sentence_sources"]["nufi sī"]) == 2
+    assert bundle["sentence_sources"]["nufi yī"] == [ref]
+    assert "nufi yī" not in bundle["original_sources"]
+    trained = nm.build_combined_model(bundle["tokens"], max_n=5)
+    assert {row["word"] for row in nm.suggest_next_words(trained, "nufi")["suggestions"]} >= {"sī", "yī"}

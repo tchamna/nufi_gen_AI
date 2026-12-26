@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import pickle
@@ -7,6 +8,7 @@ import unicodedata
 from bisect import bisect_left
 from collections import Counter
 from functools import lru_cache
+from pathlib import Path
 
 from nufi_bana_classification import normalize_bana_to_standard, normalize_ton_bas
 from nufi_bana_standard_maps import dict_ton_bas
@@ -362,6 +364,16 @@ def _append_source(sentence_sources, cleaned_text, record):
         sources.append(source_entry)
 
 
+def training_snapshot_path(base_dir):
+    configured = os.environ.get("NUFI_TRAINING_SNAPSHOT")
+    if configured:
+        return Path(configured)
+    deployed = Path("/home/data/nufi-training-corpus.jsonl")
+    if deployed.is_file():
+        return deployed
+    return Path(base_dir) / "data" / "Nufi" / "nufi-training-corpus.jsonl"
+
+
 def load_corpus_bundle(base_dir=None):
     if base_dir is None:
         base_dir = os.getcwd()
@@ -405,11 +417,32 @@ def load_corpus_bundle(base_dir=None):
             seen.add(cleaned)
             cleaned_sentences.append(cleaned)
 
+    snapshot = training_snapshot_path(base_dir)
+    original_sources = None
+    if snapshot.is_file():
+        original_sources = {sentence: entries.copy() for sentence, entries in sentence_sources.items()}
+        with snapshot.open(encoding="utf-8") as source:
+            for line in source:
+                row = json.loads(line)
+                cleaned = clean_text(row["sentence"])
+                if not cleaned or not row["sources"]:
+                    continue
+                for entry in row["sources"]:
+                    _append_source(sentence_sources, cleaned, {
+                        "source_path": entry["path"],
+                        "source_type": entry["type"],
+                        "reference": entry["reference"],
+                    })
+                if cleaned not in seen:
+                    seen.add(cleaned)
+                    cleaned_sentences.append(cleaned)
+
     tokens = [sentence.split() for sentence in cleaned_sentences]
     return {
         "cleaned": cleaned_sentences,
         "tokens": tokens,
         "sentence_sources": sentence_sources,
+        "original_sources": original_sources,
     }
 
 
