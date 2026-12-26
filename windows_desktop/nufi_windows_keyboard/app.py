@@ -434,6 +434,7 @@ def event_to_typed_text(event) -> str | None:
 class Suggestion:
     word: str
     score: float
+    prefix: str = ""
 
 
 class PredictionClient:
@@ -443,20 +444,27 @@ class PredictionClient:
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": "nufi-windows-keyboard/1.0"})
 
-    def fetch_suggestions(self, text: str, limit: int = 5, n: int = 4) -> list[Suggestion]:
+    def fetch_suggestions(self, text: str, limit: int = 5, n: int = 4, prefix: str = "") -> list[Suggestion]:
         if not text.strip():
             return []
         response = self.session.post(
             f"{self.base_url}/api/keyboard/suggest",
-            json={"text": text, "n": n, "limit": limit},
+            json={"text": text, "n": n, "limit": limit, "prefix": prefix},
             timeout=self.timeout,
         )
         response.raise_for_status()
         payload = response.json()
-        return [
+        characters = [
+            Suggestion(word=item["character"], score=float(item["score"]), prefix=prefix)
+            for item in payload.get("characters", [])
+        ] if prefix else []
+        words = [
             Suggestion(word=item["word"], score=float(item.get("score", 0.0)))
             for item in payload.get("suggestions", [])
         ]
+        # Keep a word choice accessible while the user is typing a prefix.
+        character_limit = limit - 1 if words and limit > 1 else limit
+        return (characters[:character_limit] + words)[:limit]
 
 
 _RESULAM_LOGO_PATH = r"G:\My Drive\Resulam\AI_Resulam\AI Background Resulam Nufi Bamileke Ndop Collection For NFT\resulam_logo_egg.png"
@@ -966,7 +974,7 @@ class SuggestionOverlay:
         for index, suggestion in enumerate(suggestions, start=1):
             button = self._tk.Button(
                 self._button_row,
-                text=f"{index}. {suggestion.word}",
+                text=f"{index}. {'+' if suggestion.prefix else ''}{suggestion.word}",
                 command=lambda idx=index - 1: self._on_select(idx),
                 bg="#1d232d",
                 fg="#f3f5f8",
@@ -1632,14 +1640,20 @@ class GlobalNufiWindowsKeyboard:
         index = int(digit_text) - 1
         return index < len(self.latest_suggestions)
 
+    def _character_prefix(self, query: str) -> str:
+        if not self.raw_token or not query:
+            return ""
+        return query.rsplit(maxsplit=1)[-1]
+
     def _schedule_suggestion_fetch(self) -> None:
         if not self.enabled or self.date_mode:
-            self.overlay.hide(self.active_hwnd)
+            self.overlay.show_idle(self.active_hwnd)
             return
         query = self._visible_query_text()
         if not query:
+            self.fetch_generation += 1
             self.latest_suggestions = []
-            self.overlay.hide(self.active_hwnd)
+            self.overlay.show_idle(self.active_hwnd)
             return
         self.fetch_generation += 1
         generation = self.fetch_generation
@@ -1649,28 +1663,26 @@ class GlobalNufiWindowsKeyboard:
         self.fetch_timer = threading.Timer(
             self.suggestion_delay_ms / 1000.0,
             self._fetch_suggestions_worker,
-            args=(generation, query, hwnd),
+            args=(generation, query, hwnd, self._character_prefix(query)),
         )
         self.fetch_timer.daemon = True
         self.fetch_timer.start()
 
-    def _fetch_suggestions_worker(self, generation: int, query: str, hwnd: int | None) -> None:
+    def _fetch_suggestions_worker(self, generation: int, query: str, hwnd: int | None, prefix: str) -> None:
         try:
-            suggestions = self.predictor.fetch_suggestions(query, limit=self.suggestion_limit)
+            suggestions = self.predictor.fetch_suggestions(query, limit=self.suggestion_limit, prefix=prefix)
         except Exception:
             suggestions = []
         with self.lock:
-            if generation != self.fetch_generation:
+            if (
+                generation != self.fetch_generation
+                or not self.enabled
+                or self.date_mode
+                or get_foreground_window() != hwnd
+            ):
                 return
-            if suggestions:
-                self.latest_suggestions = suggestions
-                overlay_suggestions = suggestions
-            else:
-                overlay_suggestions = list(self.latest_suggestions)
-        if overlay_suggestions:
-            self.overlay.show_suggestions(overlay_suggestions, hwnd)
-        else:
-            self.overlay.hide()
+            self.latest_suggestions = suggestions
+            self.overlay.show_suggestions(suggestions, hwnd)
 
     def _finalize_current_token_with_delimiter(self, delimiter_visible: str) -> None:
         combined_raw = self.pending_phrase_raw + self.raw_token
@@ -1756,6 +1768,19 @@ class GlobalNufiWindowsKeyboard:
                     keyboard.send("backspace")
                 finally:
                     self.handling_injection = False
+
+            if suggestion.prefix:
+                if suggestion.prefix != self._character_prefix(self._visible_query_text()):
+                    return
+                self._replace_visible_text("", suggestion.word)
+                self.raw_token += suggestion.word
+                if self.live_transform:
+                    self.displayed_active_text += suggestion.word
+                self.latest_suggestions = []
+                self.overlay.show_idle(hwnd)
+                self._update_shortcut_hints()
+                self._schedule_suggestion_fetch()
+                return
 
             if combined_raw:
                 finalized = self.engine.finalize_input(combined_raw)
