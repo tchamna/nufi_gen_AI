@@ -390,6 +390,10 @@ def _sync_approved_training(snapshot, token_file):
     if model is not None:
         TOKENS = tokens
         MODEL = model
+        # Keep the current cache and two recent versions for a restart or rollback.
+        caches = sorted(snapshot.parent.glob(".nufi-next-word-*.pickle"), key=lambda path: path.stat().st_mtime_ns)
+        for stale in caches[:-3]:
+            stale.unlink(missing_ok=True)
     _startup_log(f"Training sync checked {len(entries)} approved entries and added {added} sentences.")
 
 

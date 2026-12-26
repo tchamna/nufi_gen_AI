@@ -231,7 +231,11 @@ def clean_text(text, punct=None, apply_ton_bas=True):
     for mark in punct:
         text = text.replace(mark, "")
     text = text.strip()
-    text = " ".join(text.split())
+    return correct_muntoho_phrase(" ".join(text.split()))
+
+
+def correct_muntoho_phrase(text):
+    """Preserve the owner-corrected tone in this full phrase."""
     return re.sub(r"(?<![\w'])tɑ' nǎm ghʉ̌ mbhʉ́ mʉ̄ntohō(?![\w\u0300-\u036f'])",
                   "tɑ' nǎm ghʉ̌ mbhʉ̄ mʉ̄ntohō", text)
 
@@ -653,7 +657,7 @@ def generate_text_details(
         if context_length >= 2 and text_out[-(context_length - 1):] == [None] * (context_length - 1):
             break
 
-    result = " ".join(token for token in text_out if token)
+    result = correct_muntoho_phrase(" ".join(token for token in text_out if token))
     status = "generated"
     if known_sentences is not None and result in known_sentences:
         status = "original"
