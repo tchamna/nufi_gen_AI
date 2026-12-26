@@ -111,6 +111,7 @@ class SuggestRequest(BaseModel):
 
 class KeyboardSuggestRequest(BaseModel):
     text: str
+    prefix: str = Field(default="", max_length=120)
     n: int = Field(default=4, ge=2, le=6)
     limit: int = Field(default=5, ge=1, le=8)
 
@@ -319,7 +320,7 @@ def _is_not_found_s3_error(exc: Exception) -> bool:
 
 
 def load_runtime_state():
-    global CLEANED, CLEANED_SET, TOKENS, MODEL, SENTENCE_SOURCES, LEXICAL_STATS, NUFI_CALENDAR
+    global CLEANED, CLEANED_SET, TOKENS, MODEL, SENTENCE_SOURCES, LEXICAL_STATS, NUFI_CALENDAR, CHARACTER_VOCABULARY
     NUFI_CALENDAR = {}
     if NUFI_CALENDAR_PATH.exists():
         _startup_log("Loading Nufi calendar...")
@@ -333,6 +334,17 @@ def load_runtime_state():
     CLEANED_SET = set(CLEANED)
     _startup_log(f"Corpus: {len(CLEANED)} sentences, {sum(len(t) for t in TOKENS)} tokens.")
     MODEL = _load_api_model(TOKENS)
+    character_sentences = CLEANED_SET.copy()
+    for source in (
+        BASE_DIR / "docs" / "training_corpus_unique_sentences_only.txt",
+        BASE_DIR / "Corpus Nufi.txt",
+        Path(os.environ.get("NUFI_CHARACTER_CORPUS_PATH", "/home/data/nufi-character-corpus.txt")),
+    ):
+        if source.is_file():
+            with source.open(encoding="utf-8-sig", errors="replace") as corpus:
+                character_sentences.update(nm.clean_text(line) for line in corpus if line.strip())
+    CHARACTER_VOCABULARY = nm.build_character_vocabulary(sentence.split() for sentence in character_sentences)
+    _startup_log(f"Character prediction: {len(CHARACTER_VOCABULARY[0])} words.")
     LEXICAL_STATS = tlr.build_lexical_report_data(SENTENCE_SOURCES)
     _startup_log("Ready.")
 
@@ -439,9 +451,17 @@ def api_keyboard_suggest(req: KeyboardSuggestRequest):
         return {"normalized_text": "", "used_context": 0, "suggestions": []}
 
     payload = nm.suggest_next_words(MODEL, req.text, n=req.n, limit=req.limit)
+    prefix = nm.clean_text(req.prefix)
+    words = payload["normalized_text"].split()
+    characters = []
+    if prefix and words and words[-1] == prefix:
+        characters = nm.suggest_next_characters(
+            CHARACTER_VOCABULARY, MODEL, " ".join(words[:-1]), prefix, n=req.n, limit=req.limit,
+        )
     return {
         "normalized_text": payload["normalized_text"],
         "used_context": payload["used_context"],
+        **({"characters": characters} if req.prefix else {}),
         "suggestions": [
             {
                 "word": item["word"],

@@ -261,3 +261,22 @@ def test_load_corpus_bundle_skips_french_meta(tmp_path):
     joined = " ".join(bundle["cleaned"])
     assert "ce qui correspond" not in joined
     assert "hello" in joined
+
+
+def test_character_predictions_use_context_and_keep_tones_on_the_letter():
+    sentences = [
+        "ngɑ̌ mɑngʉ́",
+        "ngɑ̌ mɑngʉ́",
+        "ngɑ̌ mɑngé",
+        "pɑ mɑngā'",
+        "pɑ mɑngā'",
+        "pɑ mɑngā'",
+    ]
+    tokens = [nm.clean_text(sentence).split() for sentence in sentences]
+    vocabulary = nm.build_character_vocabulary(tokens)
+    model = nm.build_combined_model(tokens)
+    result = nm.suggest_next_characters(vocabulary, model, "ngɑ̌", "mɑng")
+    assert [item["character"] for item in result] == ["ʉ́", "é", "ā"]
+    apostrophe = nm.suggest_next_characters(vocabulary, model, "", "mɑnga\u0304")
+    assert apostrophe == [{"character": "'", "score": 1.0}]
+    assert nm.suggest_next_characters(vocabulary, model, "", "xyz") == []

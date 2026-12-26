@@ -4,6 +4,8 @@ import pickle
 import random
 import re
 import unicodedata
+from bisect import bisect_left
+from collections import Counter
 from functools import lru_cache
 
 from nufi_bana_classification import normalize_bana_to_standard, normalize_ton_bas
@@ -716,6 +718,58 @@ def find_corpus_matches_with_sources(sentence_sources, query, limit=8, max_sourc
             contains.append(entry)
 
     return (exact + contains)[:limit]
+
+
+def build_character_vocabulary(tokenized_sentences):
+    counts = Counter()
+    for sentence in tokenized_sentences:
+        for word in sentence:
+            if any(ch.isalpha() for ch in word) and all(
+                ch.isalpha() or ch == "'" or unicodedata.category(ch).startswith("M") for ch in word
+            ):
+                counts[word] += 1
+    return sorted(counts), counts
+
+
+def suggest_next_characters(vocabulary, model, context, prefix, n=DEFAULT_ORDER, limit=5):
+    prefix = clean_text(prefix)
+    if not prefix or not any(ch.isalpha() for ch in prefix) or " " in prefix:
+        return []
+    words, counts = vocabulary
+    context_tokens = clean_text(context).split()
+    contextual, _ = _interpolate_ngram_choices(model, context_tokens, _requested_context_length(model, n))
+    contextual = contextual or {}
+    corpus_counts = Counter()
+    context_scores = Counter()
+    for index in range(bisect_left(words, prefix), len(words)):
+        word = words[index]
+        if not word.startswith(prefix):
+            break
+        suffix = word[len(prefix):]
+        if not suffix or not (suffix[0].isalpha() or suffix[0] in "'’"):
+            continue
+        # Keep a vowel and its combining tone together as one selectable character.
+        end = 1
+        while end < len(suffix) and unicodedata.category(suffix[end]).startswith("M"):
+            end += 1
+        character = suffix[:end]
+        corpus_counts[character] += counts[word]
+        context_scores[character] += contextual.get(word, 0.0)
+    corpus_total = sum(corpus_counts.values())
+    context_total = sum(context_scores.values())
+    if not corpus_total:
+        return []
+    scores = {}
+    for character, count in corpus_counts.items():
+        frequency = count / corpus_total
+        scores[character] = (
+            0.2 * frequency + 0.8 * context_scores[character] / context_total
+            if context_total else frequency
+        )
+    return [
+        {"character": character, "score": score}
+        for character, score in sorted(scores.items(), key=lambda item: (-item[1], item[0]))[:limit]
+    ]
 
 
 def suggest_next_words(model, text, n=DEFAULT_ORDER, limit=5):
